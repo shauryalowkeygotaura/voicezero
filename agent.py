@@ -539,7 +539,9 @@ def record_utterance(max_seconds: int = 15, silence_after: float = 1.2) -> Path 
     print("  [mic] listening... (speak, pause to finish)")
     try:
         with sd.RawInputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=block) as stream:
-            for _ in range(int(max_seconds / 0.1)):
+            waited = 0
+            # max_seconds caps the wait and the speech separately, so a late answer is not cut.
+            while max(waited, len(frames)) < int(max_seconds / 0.1):
                 data, _overflow = stream.read(block)
                 buf = bytes(data)
                 rms = float(np.sqrt(np.mean(np.frombuffer(buf, dtype=np.int16).astype(np.float64) ** 2)))
@@ -548,7 +550,9 @@ def record_utterance(max_seconds: int = 15, silence_after: float = 1.2) -> Path 
                     silent_blocks = 0
                 elif started:
                     silent_blocks += 1
-                if started:
+                if not started:
+                    waited += 1
+                else:
                     frames.append(buf)
                     if silent_blocks >= need_silent:
                         break

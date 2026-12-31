@@ -58,5 +58,25 @@ class VoiceLoopTest(unittest.TestCase):
         self.assertIn("goodbye", reply.lower())
 
 
+class RecordTest(unittest.TestCase):
+    def test_a_late_answer_is_not_cut_short(self):
+        """The time spent waiting must not eat into the time allowed for speaking."""
+        quiet, loud = b"\x00\x00" * 1600, b"\x00\x10" * 1600     # 0.1 s blocks
+        blocks = iter([quiet] * 130 + [loud] * 50 + [quiet] * 200)  # 13 s silent, 5 s of speech
+
+        class Mic:
+            def __init__(self, **_kw): pass
+            def __enter__(self): return self
+            def __exit__(self, *_a): return False
+            def read(self, _n): return next(blocks), False
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(sys.modules, {"sounddevice": SimpleNamespace(
+                    RawInputStream=Mic, PortAudioError=OSError)}), \
+                mock.patch.object(agent.tempfile, "gettempdir", return_value=tmp):
+            with wave.open(str(agent.record_utterance())) as w:
+                self.assertGreaterEqual(w.getnframes() / w.getframerate(), 5.0)
+
+
 if __name__ == "__main__":
     unittest.main()
