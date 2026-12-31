@@ -47,13 +47,32 @@ class GoodbyeTest(unittest.TestCase):
                      "ठीक है, बाय।"):
             with self.subTest(said=said):
                 call = self._call()
+                call.history.append({"role": "assistant", "content": "You are booked for Tuesday."})
                 call.turn(said)
                 self.assertTrue(call.ended)
+
+    def test_yes_and_goodbye_to_a_question_is_not_dropped(self):
+        """"Shall I book it?" "Okay, bye" is a yes: hanging up would lose the booking."""
+        asked = "So that is Tuesday at four for a cleaning. Shall I book it?"
+        for said in ("Okay, bye", "Ok thanks, bye", "Alright, bye bye", "Theek hai, bye",
+                     "Ji, bye", "ठीक है, बाय"):
+            with self.subTest(said=said):
+                call = self._call()
+                call.history.append({"role": "assistant", "content": asked})
+                self.assertEqual(call.turn(said), QUESTION)
+                self.assertFalse(call.ended)
+        call = self._call()
+        call.history.append({"role": "assistant", "content": asked})
+        call.turn("That is all, bye!")
+        self.assertTrue(call.ended)
 
     def test_anything_more_goes_to_the_model(self):
         for said in ("Before I say bye, what are your hours?", "Tuesday at four works, bye",
                      "Yes, that's right, bye", "It is, bye", "That is, bye", "That's all I know about it", "That is all", "Thanks",
-                     "No, not bye", "Is that all? Bye", "Good", "", "!"):
+                     "No, not bye", "Is that all? Bye", "Good", "", "!",
+                     "Bye the way, do you do braces", "Goodbye to my old dentist",
+                     "That's all I know, but it hurts, bye", "Bye. Wait, what time do you open",
+                     "Bas itna hi", "Rakhta hoon"):
             with self.subTest(said=said):
                 call = self._call()
                 self.assertEqual(call.turn(said), QUESTION)

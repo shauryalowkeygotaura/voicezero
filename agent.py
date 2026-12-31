@@ -573,9 +573,12 @@ _CLOSING_WORDS = _FAREWELL_WORDS | frozenset((
     "for now ok okay alright thanks thank you so much very "
     "bas theek thik hai ji dhanyavaad dhanyavad shukriya बस ठीक है जी धन्यवाद शुक्रिया"
 ).split())
+# These also mean yes. Right after a question ("Shall I book it?") "okay, bye" is an
+# answer the model must act on, so it does not count as only a goodbye.
+_YES_WORDS = frozenset("ok okay alright theek thik ji ठीक जी".split())
 
 
-def _is_goodbye(text: str) -> bool:
+def _is_goodbye(text: str, after_question: bool = False) -> bool:
     """True only when the whole message is a goodbye."""
     if "?" in text:
         return False
@@ -583,6 +586,8 @@ def _is_goodbye(text: str) -> bool:
     text = re.sub(r"[.,!;:।\-\u2013\u2014\u2026]", " ", text).replace("good bye", "goodbye")
     # Matched as a phrase: a lone "it is" may be a yes to "is that right?".
     words = _THAT_IS_ALL.sub(" ", text).split()
+    if after_question and any(w in _YES_WORDS for w in words):
+        return False
     return (any(w in _FAREWELL_WORDS for w in words)
             and all(w in _CLOSING_WORDS for w in words))
 
@@ -635,9 +640,10 @@ class Call:
 
     def turn(self, user_text: str) -> str:
         """One user turn -> agent speech, running the tool loop."""
+        asked = "?" in (self.history[-1].get("content") or "") if self.history else False
         self.history.append({"role": "user", "content": user_text})
         goodbye_line = self.p.get("goodbye_line")
-        if goodbye_line and _is_goodbye(user_text):
+        if goodbye_line and _is_goodbye(user_text, after_question=asked):
             # Left to itself the model may keep collecting details instead.
             self._handle_tool("end_call", {"reason": "caller said goodbye"})
             self.history.append({"role": "assistant", "content": goodbye_line})
