@@ -235,6 +235,10 @@ def load_persona(path: Path, variables: dict) -> dict:
         "max_tokens": p.get("max_tokens", 200),
         "tools": tools,
         "tool_speech": tool_speech,
+        # Optional. When set, a caller who only says goodbye hears this line and the
+        # call ends, without asking the model. Leave it out for personas that still
+        # have work to do before closing.
+        "goodbye_line": fill_vars(p.get("goodbye_line", ""), variables),
         "hotwords": hotwords,
         "summary_prompt": p.get("summary_prompt", ""),
     }
@@ -559,6 +563,30 @@ def record_utterance(max_seconds: int = 15, silence_after: float = 1.2) -> Path 
     return path
 
 
+# ── hearing a goodbye ────────────────────────────────────────────────────────
+
+# An allow-list, because hanging up on someone is worse than one extra reply. One
+# word outside these sets ("yes", a day, a question) sends the line to the model.
+_THAT_IS_ALL = re.compile(r"\bthat(?:'?s| is) (?:all|it)\b")
+_FAREWELL_WORDS = frozenset("bye goodbye byebye alvida बाय अलविदा".split())
+_CLOSING_WORDS = _FAREWELL_WORDS | frozenset((
+    "for now ok okay alright thanks thank you so much very "
+    "bas theek thik hai ji dhanyavaad dhanyavad shukriya बस ठीक है जी धन्यवाद शुक्रिया"
+).split())
+
+
+def _is_goodbye(text: str) -> bool:
+    """True only when the whole message is a goodbye."""
+    if "?" in text:
+        return False
+    text = text.lower().replace("\u2019", "'")
+    text = re.sub(r"[.,!;:।\-\u2013\u2014\u2026]", " ", text).replace("good bye", "goodbye")
+    # Matched as a phrase: a lone "it is" may be a yes to "is that right?".
+    words = _THAT_IS_ALL.sub(" ", text).split()
+    return (any(w in _FAREWELL_WORDS for w in words)
+            and all(w in _CLOSING_WORDS for w in words))
+
+
 # ── the call loop ────────────────────────────────────────────────────────────
 
 class Call:
@@ -608,6 +636,12 @@ class Call:
     def turn(self, user_text: str) -> str:
         """One user turn -> agent speech, running the tool loop."""
         self.history.append({"role": "user", "content": user_text})
+        goodbye_line = self.p.get("goodbye_line")
+        if goodbye_line and _is_goodbye(user_text):
+            # Left to itself the model may keep collecting details instead.
+            self._handle_tool("end_call", {"reason": "caller said goodbye"})
+            self.history.append({"role": "assistant", "content": goodbye_line})
+            return goodbye_line
         speech_parts: list[str] = []
         fired_tools: list[str] = []
         for _hop in range(3):  # text -> tools -> follow-up speech; hard cap
