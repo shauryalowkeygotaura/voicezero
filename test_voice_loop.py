@@ -51,6 +51,12 @@ class VoiceLoopTest(unittest.TestCase):
             agent.run_voice(call)
         self.assertEqual(len(self._logged()), 1)
 
+    def test_hanging_up_is_never_silent(self):
+        call = self._call("", tools=["end_call"])
+        reply = call.turn("Nothing else.")
+        self.assertTrue(call.ended)
+        self.assertIn("goodbye", reply.lower())
+
 
 if __name__ == "__main__":
     unittest.main()

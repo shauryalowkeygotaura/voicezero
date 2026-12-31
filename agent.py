@@ -208,6 +208,8 @@ def load_persona(path: Path, variables: dict) -> dict:
     # name -> fixed spoken line for tool-calls-only turns, so the listener
     # never gets dead air while a tool fires (the classic silent-turn bug).
     tool_speech = {t["name"]: t["speech_line"] for t in p.get("tools", []) if t.get("speech_line")}
+    # end_call too, or the caller hears the line go dead with no goodbye.
+    tool_speech["end_call"] = fill_vars(p.get("goodbye_line", ""), variables) or "Thank you, goodbye!"
     # Extra STT vocabulary the persona wants Whisper biased toward (clinic name,
     # doctor names, plan names). Accept a list or a comma string; always store a
     # string, plus the persona name itself so the agent hears its own clinic.
