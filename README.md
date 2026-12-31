@@ -148,6 +148,7 @@ Notes on the schema:
 
 - `{{variables}}` in the prompt are filled from `--var key=value`. Values are sanitized (template and structure characters stripped, length capped) before substitution, so caller data stays data.
 - `end_call` is built in and appended to every persona automatically. You never define it.
+- `goodbye_line` is optional. When set, a caller who only says goodbye ("That is all, bye!") hears this line and the call ends without asking the model. Leave it out if the agent still has work to do before closing.
 - `speech_line` is voicezero's own field, not part of the JSON Schema sent to the LLM. If a turn is tool-calls-only, the agent speaks this fixed line so the listener never hears silence. This is the classic silent-turn bug that hosted platforms solve with tool messages; same fix, locally.
 - `voice` is any [edge-tts voice](https://gist.github.com/BettyJJ/17cbaa1de96235a7f5773b8690a20462) — the single-voice shorthand and the guaranteed fallback. For a bilingual agent, use the `tts` block instead (see [Better voices](#better-voices-optional)).
 - `tts` is a per-language voice map that switches the voice on the fly (below). `stt_lang` sets the caller's language for transcription (`en` / `hi` / `auto`) — a Hinglish persona should use `hi`. Optional `stt_backend` overrides the STT backend for this agent only (see [Better transcription](#better-transcription-stt)).

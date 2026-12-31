@@ -133,8 +133,10 @@ def _strip_reasoning(text: str) -> str:
 
 def chat_with_rotation(preferred_model: str, **kwargs):
     """(model x key) failover, model-major. Returns (model, response).
-    Rate limited on one pool, or model retired by Groq (404)? The call silently
-    lands on the next."""
+    A key that is rate limited or refused moves on to the next key. Anything else
+    (model retired or over capacity, malformed tool call, timeout) moves on to the
+    next model. The client's own retries are off: they wait out Retry-After, up to a
+    minute of dead air, before the next key gets a turn."""
     import groq
     from groq import Groq
 
@@ -143,10 +145,13 @@ def chat_with_rotation(preferred_model: str, **kwargs):
     for model in chain:
         for key in _groq_keys():
             try:
-                return model, Groq(api_key=key).chat.completions.create(model=model, **kwargs)
-            except (groq.RateLimitError, groq.AuthenticationError, groq.NotFoundError) as e:
+                client = Groq(api_key=key, max_retries=0, timeout=20)
+                return model, client.chat.completions.create(model=model, **kwargs)
+            except (groq.RateLimitError, groq.AuthenticationError, groq.PermissionDeniedError) as e:
                 last = e
-                continue
+            except groq.APIError as e:
+                last = e
+                break
     raise last or RuntimeError("no usable GROQ key/model combination")
 
 
@@ -203,6 +208,8 @@ def load_persona(path: Path, variables: dict) -> dict:
     # name -> fixed spoken line for tool-calls-only turns, so the listener
     # never gets dead air while a tool fires (the classic silent-turn bug).
     tool_speech = {t["name"]: t["speech_line"] for t in p.get("tools", []) if t.get("speech_line")}
+    # end_call too, or the caller hears the line go dead with no goodbye.
+    tool_speech["end_call"] = fill_vars(p.get("goodbye_line", ""), variables) or "Thank you, goodbye!"
     # Extra STT vocabulary the persona wants Whisper biased toward (clinic name,
     # doctor names, plan names). Accept a list or a comma string; always store a
     # string, plus the persona name itself so the agent hears its own clinic.
@@ -235,6 +242,10 @@ def load_persona(path: Path, variables: dict) -> dict:
         "max_tokens": p.get("max_tokens", 200),
         "tools": tools,
         "tool_speech": tool_speech,
+        # Optional. When set, a caller who only says goodbye hears this line and the
+        # call ends, without asking the model. Leave it out for personas that still
+        # have work to do before closing.
+        "goodbye_line": fill_vars(p.get("goodbye_line", ""), variables),
         "hotwords": hotwords,
         "summary_prompt": p.get("summary_prompt", ""),
     }
@@ -455,12 +466,18 @@ def _transcribe_groq(wav_path: Path, vocab: str, lang: str) -> str:
                 model=GROQ_STT_MODEL,
                 prompt=vocab,                 # same domain biasing as the local path
                 temperature=0,
-                response_format="text",
+                response_format="verbose_json",   # for the no-speech signal
             )
             if wl:
                 kwargs["language"] = wl       # else let Whisper detect the language
-            resp = Groq(api_key=key).audio.transcriptions.create(**kwargs)
-            return (resp if isinstance(resp, str) else getattr(resp, "text", "")).strip()
+            resp = Groq(api_key=key, max_retries=0, timeout=20).audio.transcriptions.create(**kwargs)
+            # Whisper invents words ("Bye.") from noise. Drop them by its own rule, the one
+            # faster-whisper applies locally: likely no speech, and unsure of the words.
+            segments = getattr(resp, "segments", None)
+            if segments is None:
+                return resp.text.strip()
+            return " ".join(s["text"].strip() for s in segments
+                            if not (s["no_speech_prob"] > 0.6 and s["avg_logprob"] < -1.0)).strip()
         except Exception as e:  # rate limit, auth, network, API error: try the next key
             last = e
             continue
@@ -528,7 +545,9 @@ def record_utterance(max_seconds: int = 15, silence_after: float = 1.2) -> Path 
     print("  [mic] listening... (speak, pause to finish)")
     try:
         with sd.RawInputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=block) as stream:
-            for _ in range(int(max_seconds / 0.1)):
+            waited = 0
+            # max_seconds caps the wait and the speech separately, so a late answer is not cut.
+            while max(waited, len(frames)) < int(max_seconds / 0.1):
                 data, _overflow = stream.read(block)
                 buf = bytes(data)
                 rms = float(np.sqrt(np.mean(np.frombuffer(buf, dtype=np.int16).astype(np.float64) ** 2)))
@@ -537,7 +556,9 @@ def record_utterance(max_seconds: int = 15, silence_after: float = 1.2) -> Path 
                     silent_blocks = 0
                 elif started:
                     silent_blocks += 1
-                if started:
+                if not started:
+                    waited += 1
+                else:
                     frames.append(buf)
                     if silent_blocks >= need_silent:
                         break
@@ -557,6 +578,37 @@ def record_utterance(max_seconds: int = 15, silence_after: float = 1.2) -> Path 
         print(f"  [mic] could not write capture: {e}", file=sys.stderr)
         return None
     return path
+
+
+# ── hearing a goodbye ────────────────────────────────────────────────────────
+
+REPEAT_LINE = "Sorry, could you say that again?"
+
+# An allow-list, because hanging up on someone is worse than one extra reply. One
+# word outside these sets ("yes", a day, a question) sends the line to the model.
+_THAT_IS_ALL = re.compile(r"\bthat(?:'?s| is) (?:all|it)\b")
+_FAREWELL_WORDS = frozenset("bye goodbye byebye alvida बाय अलविदा".split())
+_CLOSING_WORDS = _FAREWELL_WORDS | frozenset((
+    "for now ok okay alright thanks thank you so much very "
+    "bas theek thik hai ji dhanyavaad dhanyavad shukriya बस ठीक है जी धन्यवाद शुक्रिया"
+).split())
+# These also mean yes. Right after a question ("Shall I book it?") "okay, bye" is an
+# answer the model must act on, so it does not count as only a goodbye.
+_YES_WORDS = frozenset("ok okay alright theek thik ji ठीक जी".split())
+
+
+def _is_goodbye(text: str, after_question: bool = False) -> bool:
+    """True only when the whole message is a goodbye."""
+    if "?" in text:
+        return False
+    text = text.lower().replace("\u2019", "'")
+    text = re.sub(r"[.,!;:।\-\u2013\u2014\u2026]", " ", text).replace("good bye", "goodbye")
+    # Matched as a phrase: a lone "it is" may be a yes to "is that right?".
+    words = _THAT_IS_ALL.sub(" ", text).split()
+    if after_question and any(w in _YES_WORDS for w in words):
+        return False
+    return (any(w in _FAREWELL_WORDS for w in words)
+            and all(w in _CLOSING_WORDS for w in words))
 
 
 # ── the call loop ────────────────────────────────────────────────────────────
@@ -607,7 +659,14 @@ class Call:
 
     def turn(self, user_text: str) -> str:
         """One user turn -> agent speech, running the tool loop."""
+        asked = "?" in (self.history[-1].get("content") or "") if self.history else False
         self.history.append({"role": "user", "content": user_text})
+        goodbye_line = self.p.get("goodbye_line")
+        if goodbye_line and _is_goodbye(user_text, after_question=asked):
+            # Left to itself the model may keep collecting details instead.
+            self._handle_tool("end_call", {"reason": "caller said goodbye"})
+            self.history.append({"role": "assistant", "content": goodbye_line})
+            return goodbye_line
         speech_parts: list[str] = []
         fired_tools: list[str] = []
         for _hop in range(3):  # text -> tools -> follow-up speech; hard cap
@@ -639,6 +698,8 @@ class Call:
                     args = json.loads(t.function.arguments or "{}")
                 except json.JSONDecodeError:
                     args = {}
+                if not isinstance(args, dict):  # "null" for a tool called without arguments
+                    args = {}
                 result = self._handle_tool(t.function.name, args)
                 fired_tools.append(t.function.name)
                 self.history.append({"role": "tool", "tool_call_id": t.id, "content": json.dumps(result)})
@@ -650,8 +711,10 @@ class Call:
             # leaving silence.
             speech = " ".join(self.p["tool_speech"][n] for n in fired_tools
                               if n in self.p["tool_speech"]).strip()
-            if speech:
-                self.history.append({"role": "assistant", "content": speech})
+        if not speech:
+            speech = REPEAT_LINE      # the model said nothing at all
+        if not any(speech_parts):
+            self.history.append({"role": "assistant", "content": speech})
         return speech
 
     def _summarize(self) -> dict:
@@ -754,20 +817,27 @@ def run_voice(call: Call) -> None:
     speak(call.first_message, say, call.p)  # routed to the first message's language
     print(f"AGENT: {call.first_message}")
     play_wav(say)
-    while not call.ended:
-        utt = record_utterance()
-        if utt is None:
-            print("  [mic] no speech detected; ending call.")
-            break
-        heard = stt(utt, call.p["hotwords"], call.p["stt_lang"], call.p["stt_backend"])
-        if not heard:
-            continue
-        print(f"YOU:   {heard}")
-        reply = call.turn(heard)
-        if reply:
-            print(f"AGENT: {reply}")
-            speak(reply, say, call.p)  # re-detects language each turn -> EN/HI switch
-            play_wav(say)
+    try:
+        while not call.ended:
+            utt = record_utterance()
+            if utt is None:
+                print("  [mic] no speech detected; ending call.")
+                break
+            heard = stt(utt, call.p["hotwords"], call.p["stt_lang"], call.p["stt_backend"])
+            if not heard:
+                continue
+            print(f"YOU:   {heard}")
+            reply = call.turn(heard)
+            if reply:
+                print(f"AGENT: {reply}")
+                speak(reply, say, call.p)  # re-detects language each turn -> EN/HI switch
+                play_wav(say)
+    except KeyboardInterrupt:
+        call.end_reason = call.end_reason or "interrupted"
+    except (Exception, SystemExit) as e:  # a dead TTS raises SystemExit
+        call.end_reason = f"error: {type(e).__name__}"
+        call.finish()  # whatever was said (a booking, a message) must reach the log
+        raise
     record = call.finish()
     s = record.get("summary") or {}
     outcome = f" | {s['outcome']}" if s.get("outcome") else ""
@@ -815,7 +885,7 @@ def run_selftest(call: Call) -> None:
     if call.end_reason == "llm_unavailable":
         raise SystemExit("SELFTEST FAIL: could not reach Groq on any (model x key) combination. "
                          "Check your key and network.")
-    if not (reply or call.events):
+    if reply == REPEAT_LINE:
         raise SystemExit("SELFTEST FAIL: LLM produced neither speech nor tool calls")
     print(f"      agent: {reply!r}")
     print(f"      tools fired: {[e['tool'] for e in call.events]} ({time.time()-t0:.1f}s)")

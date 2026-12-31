@@ -20,6 +20,14 @@ jobs:
       - name: Cross-call memory unit tests
         run: python -m unittest test_memory -v
 
+      - name: Goodbye unit tests
+        run: python -m unittest test_goodbye -v
+
+      - name: Voice loop unit tests
+        run: |
+          pip install numpy
+          python -m unittest test_voice_loop -v
+
       - name: Model failover and summary unit tests
         run: |
           pip install groq

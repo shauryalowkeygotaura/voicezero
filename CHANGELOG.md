@@ -4,6 +4,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+- Hang up when the caller says goodbye, instead of asking for details again (opt-in `goodbye_line`, set for the receptionist)
 - Fix empty post-call summaries: Groq retired `qwen/qwen3.6-27b`, now `openai/gpt-oss-20b`
 - Fall through to the next model when Groq retires one (404)
 - Never speak leaked `</think>` reasoning text
