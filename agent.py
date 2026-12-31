@@ -799,20 +799,27 @@ def run_voice(call: Call) -> None:
     speak(call.first_message, say, call.p)  # routed to the first message's language
     print(f"AGENT: {call.first_message}")
     play_wav(say)
-    while not call.ended:
-        utt = record_utterance()
-        if utt is None:
-            print("  [mic] no speech detected; ending call.")
-            break
-        heard = stt(utt, call.p["hotwords"], call.p["stt_lang"], call.p["stt_backend"])
-        if not heard:
-            continue
-        print(f"YOU:   {heard}")
-        reply = call.turn(heard)
-        if reply:
-            print(f"AGENT: {reply}")
-            speak(reply, say, call.p)  # re-detects language each turn -> EN/HI switch
-            play_wav(say)
+    try:
+        while not call.ended:
+            utt = record_utterance()
+            if utt is None:
+                print("  [mic] no speech detected; ending call.")
+                break
+            heard = stt(utt, call.p["hotwords"], call.p["stt_lang"], call.p["stt_backend"])
+            if not heard:
+                continue
+            print(f"YOU:   {heard}")
+            reply = call.turn(heard)
+            if reply:
+                print(f"AGENT: {reply}")
+                speak(reply, say, call.p)  # re-detects language each turn -> EN/HI switch
+                play_wav(say)
+    except KeyboardInterrupt:
+        call.end_reason = call.end_reason or "interrupted"
+    except (Exception, SystemExit) as e:  # a dead TTS raises SystemExit
+        call.end_reason = f"error: {type(e).__name__}"
+        call.finish()  # whatever was said (a booking, a message) must reach the log
+        raise
     record = call.finish()
     s = record.get("summary") or {}
     outcome = f" | {s['outcome']}" if s.get("outcome") else ""
