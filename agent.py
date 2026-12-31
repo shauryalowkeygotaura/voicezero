@@ -133,8 +133,10 @@ def _strip_reasoning(text: str) -> str:
 
 def chat_with_rotation(preferred_model: str, **kwargs):
     """(model x key) failover, model-major. Returns (model, response).
-    Rate limited on one pool, or model retired by Groq (404)? The call silently
-    lands on the next."""
+    A key that is rate limited or refused moves on to the next key. Anything else
+    (model retired or over capacity, malformed tool call, timeout) moves on to the
+    next model. The client's own retries are off: they wait out Retry-After, up to a
+    minute of dead air, before the next key gets a turn."""
     import groq
     from groq import Groq
 
@@ -143,10 +145,13 @@ def chat_with_rotation(preferred_model: str, **kwargs):
     for model in chain:
         for key in _groq_keys():
             try:
-                return model, Groq(api_key=key).chat.completions.create(model=model, **kwargs)
-            except (groq.RateLimitError, groq.AuthenticationError, groq.NotFoundError) as e:
+                client = Groq(api_key=key, max_retries=0, timeout=20)
+                return model, client.chat.completions.create(model=model, **kwargs)
+            except (groq.RateLimitError, groq.AuthenticationError, groq.PermissionDeniedError) as e:
                 last = e
-                continue
+            except groq.APIError as e:
+                last = e
+                break
     raise last or RuntimeError("no usable GROQ key/model combination")
 
 
@@ -463,7 +468,7 @@ def _transcribe_groq(wav_path: Path, vocab: str, lang: str) -> str:
             )
             if wl:
                 kwargs["language"] = wl       # else let Whisper detect the language
-            resp = Groq(api_key=key).audio.transcriptions.create(**kwargs)
+            resp = Groq(api_key=key, max_retries=0, timeout=20).audio.transcriptions.create(**kwargs)
             return (resp if isinstance(resp, str) else getattr(resp, "text", "")).strip()
         except Exception as e:  # rate limit, auth, network, API error: try the next key
             last = e
