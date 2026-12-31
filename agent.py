@@ -576,6 +576,8 @@ def record_utterance(max_seconds: int = 15, silence_after: float = 1.2) -> Path 
 
 # ── hearing a goodbye ────────────────────────────────────────────────────────
 
+REPEAT_LINE = "Sorry, could you say that again?"
+
 # An allow-list, because hanging up on someone is worse than one extra reply. One
 # word outside these sets ("yes", a day, a question) sends the line to the model.
 _THAT_IS_ALL = re.compile(r"\bthat(?:'?s| is) (?:all|it)\b")
@@ -701,8 +703,10 @@ class Call:
             # leaving silence.
             speech = " ".join(self.p["tool_speech"][n] for n in fired_tools
                               if n in self.p["tool_speech"]).strip()
-            if speech:
-                self.history.append({"role": "assistant", "content": speech})
+        if not speech:
+            speech = REPEAT_LINE      # the model said nothing at all
+        if not any(speech_parts):
+            self.history.append({"role": "assistant", "content": speech})
         return speech
 
     def _summarize(self) -> dict:
@@ -873,7 +877,7 @@ def run_selftest(call: Call) -> None:
     if call.end_reason == "llm_unavailable":
         raise SystemExit("SELFTEST FAIL: could not reach Groq on any (model x key) combination. "
                          "Check your key and network.")
-    if not (reply or call.events):
+    if reply == REPEAT_LINE:
         raise SystemExit("SELFTEST FAIL: LLM produced neither speech nor tool calls")
     print(f"      agent: {reply!r}")
     print(f"      tools fired: {[e['tool'] for e in call.events]} ({time.time()-t0:.1f}s)")

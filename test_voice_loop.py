@@ -57,6 +57,11 @@ class VoiceLoopTest(unittest.TestCase):
         self.assertTrue(call.ended)
         self.assertIn("goodbye", reply.lower())
 
+    def test_the_caller_never_gets_silence(self):
+        call = self._call("")                      # thinking cut off, nothing left to say
+        self.assertEqual(call.turn("How much is it?"), agent.REPEAT_LINE)
+        self.assertFalse(call.ended)
+
 
 class RecordTest(unittest.TestCase):
     def test_a_late_answer_is_not_cut_short(self):
