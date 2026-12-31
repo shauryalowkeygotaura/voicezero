@@ -1,9 +1,11 @@
 """Offline tests for (model x key) failover and the post-call summary."""
 import json
 import os
+import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -103,6 +105,38 @@ class LiveFailoverTest(unittest.TestCase):
                 model, _resp = agent.chat_with_rotation("m", messages=[])
                 self.assertEqual(model, agent.MODEL_CHAIN_EXTRA[0])
                 self.assertEqual(seen, [("a", "m"), ("a", model)])
+
+
+class GroqSpeechTest(unittest.TestCase):
+    def test_words_whisper_invents_from_noise_are_dropped(self):
+        """An invented "Bye." would hang up on the caller."""
+        real = {"text": " Friday please.", "no_speech_prob": 0.02, "avg_logprob": -0.3}
+        quiet = {"text": " Thik hai.", "no_speech_prob": 0.7, "avg_logprob": -0.4}   # sure of the words
+        invented = {"text": " Bye.", "no_speech_prob": 0.8, "avg_logprob": -1.5}
+        for segments, want in (([invented], ""), ([real, invented], "Friday please."), ([quiet], "Thik hai.")):
+            class Handler(BaseHTTPRequestHandler):
+                def do_POST(self):
+                    verbose = b"verbose_json" in self.rfile.read(int(self.headers["Content-Length"]))
+                    text = "".join(s["text"] for s in segments)
+                    body = json.dumps({"text": text, "segments": segments}).encode() if verbose else text.encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json" if verbose else "text/plain")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def log_message(self, *_args):
+                    pass
+
+            server = HTTPServer(("127.0.0.1", 0), Handler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            with self.subTest(want=want), tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {
+                    "GROQ_API_KEYS": "a", "GROQ_BASE_URL": f"http://127.0.0.1:{server.server_port}"}):
+                wav = Path(tmp) / "x.wav"
+                wav.write_bytes(b"RIFF")
+                self.assertEqual(agent._transcribe_groq(wav, "", "auto"), want)
+            server.shutdown()
+            server.server_close()
 
 
 class StripReasoningTest(unittest.TestCase):

@@ -466,12 +466,18 @@ def _transcribe_groq(wav_path: Path, vocab: str, lang: str) -> str:
                 model=GROQ_STT_MODEL,
                 prompt=vocab,                 # same domain biasing as the local path
                 temperature=0,
-                response_format="text",
+                response_format="verbose_json",   # for the no-speech signal
             )
             if wl:
                 kwargs["language"] = wl       # else let Whisper detect the language
             resp = Groq(api_key=key, max_retries=0, timeout=20).audio.transcriptions.create(**kwargs)
-            return (resp if isinstance(resp, str) else getattr(resp, "text", "")).strip()
+            # Whisper invents words ("Bye.") from noise. Drop them by its own rule, the one
+            # faster-whisper applies locally: likely no speech, and unsure of the words.
+            segments = getattr(resp, "segments", None)
+            if segments is None:
+                return resp.text.strip()
+            return " ".join(s["text"].strip() for s in segments
+                            if not (s["no_speech_prob"] > 0.6 and s["avg_logprob"] < -1.0)).strip()
         except Exception as e:  # rate limit, auth, network, API error: try the next key
             last = e
             continue
