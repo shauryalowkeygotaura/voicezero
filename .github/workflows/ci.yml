@@ -20,6 +20,11 @@ jobs:
       - name: Cross-call memory unit tests
         run: python -m unittest test_memory -v
 
+      - name: Model failover and summary unit tests
+        run: |
+          pip install groq
+          python -m unittest test_rotation -v
+
       - name: Validate personas
         run: |
           python - <<'EOF'

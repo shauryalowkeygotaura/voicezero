@@ -8,7 +8,7 @@ Voice AI platforms charge $0.05 to $0.30 per minute to run this exact loop:
 voicezero runs the same loop locally with free components:
 
     STT   faster-whisper, local CPU                          free
-    LLM   Groq free tier (llama 3.3 70b and friends)         free
+    LLM   Groq free tier (qwen 3.8 27b, gpt-oss-120b)         free
     TTS   edge-tts, Microsoft neural voices                  free
     I/O   sounddevice mic capture + native playback          free
 
@@ -83,13 +83,14 @@ DEFAULT_HOTWORDS = (
 )
 
 # Each model has its OWN per-org daily token pool on Groq, so chaining models
-# multiplies free headroom on a single key. GROQ_API_KEYS (comma separated,
+# multiplies free headroom on a single key. SUMMARY_MODEL is left out on purpose
+# so conversations never spend the summary's pool. GROQ_API_KEYS (comma separated,
 # one key per Groq ACCOUNT; same-account keys share quota) multiplies further.
 MODEL_CHAIN_EXTRA = [
     "openai/gpt-oss-120b",
     "qwen/qwen3.8-27b",
-    "qwen/qwen3.6-27b",
 ]
+SUMMARY_MODEL = "openai/gpt-oss-20b"
 
 
 # ── env + LLM: (model x key) rotation ────────────────────────────────────────
@@ -118,9 +119,22 @@ def _groq_keys() -> list[str]:
     return [k for k in keys if k]
 
 
+def _strip_reasoning(text: str) -> str:
+    """Drop chain-of-thought that a reasoning model leaks into its reply, so TTS
+    never speaks it. The answer is whatever follows the last </think>; if nothing
+    does, keep the text before it rather than leave the caller in silence."""
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
+    text = re.sub(r"<think>.*", "", text, flags=re.DOTALL)  # cut off mid-thought
+    before, tag, after = text.rpartition("</think>")
+    if tag:
+        text = after if after.strip() else before.replace("</think>", " ")
+    return text.strip()
+
+
 def chat_with_rotation(preferred_model: str, **kwargs):
     """(model x key) failover, model-major. Returns (model, response).
-    Rate limited on one pool? The call silently lands on the next."""
+    Rate limited on one pool, or model retired by Groq (404)? The call silently
+    lands on the next."""
     import groq
     from groq import Groq
 
@@ -130,7 +144,7 @@ def chat_with_rotation(preferred_model: str, **kwargs):
         for key in _groq_keys():
             try:
                 return model, Groq(api_key=key).chat.completions.create(model=model, **kwargs)
-            except (groq.RateLimitError, groq.AuthenticationError) as e:
+            except (groq.RateLimitError, groq.AuthenticationError, groq.NotFoundError) as e:
                 last = e
                 continue
     raise last or RuntimeError("no usable GROQ key/model combination")
@@ -589,7 +603,7 @@ class Call:
         if not resp.choices:
             return "", []
         m = resp.choices[0].message
-        return (m.content or "").strip(), list(m.tool_calls or [])
+        return _strip_reasoning(m.content or ""), list(m.tool_calls or [])
 
     def turn(self, user_text: str) -> str:
         """One user turn -> agent speech, running the tool loop."""
@@ -643,8 +657,8 @@ class Call:
     def _summarize(self) -> dict:
         """Out-of-band post-call summary: the talking model never emits
         structured data (that causes speech-less turns); a separate cheap model
-        reads the finished transcript instead. qwen/qwen3.6-27b has its own
-        Groq daily pool, so this works even when the 70b budget is spent."""
+        reads the finished transcript instead. SUMMARY_MODEL has its own
+        Groq daily pool, so this works even when the conversation budget is spent."""
         convo = "\n".join(
             f"{'AGENT' if m['role'] == 'assistant' else 'USER'}: {m['content']}"
             for m in self.history if m["role"] in ("user", "assistant") and m.get("content")
@@ -657,9 +671,9 @@ class Call:
             "follow_up_needed (true or false).")
         try:
             _model, resp = chat_with_rotation(
-                "qwen/qwen3.6-27b",
+                SUMMARY_MODEL,
                 temperature=0,
-                max_tokens=200,
+                max_tokens=600,  # reasoning models spend part of this thinking
                 response_format={"type": "json_object"},
                 messages=[{"role": "system", "content": instruction},
                           {"role": "user", "content": convo}],

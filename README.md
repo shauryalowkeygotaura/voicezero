@@ -18,7 +18,7 @@ voicezero is that exact loop, extracted from a real production outbound sales ag
 | Stage | Component | Cost |
 |---|---|---|
 | STT | [faster-whisper](https://github.com/SYSTRAN/faster-whisper) local, or Groq `whisper-large-v3-turbo` | $0.00 |
-| LLM | [Groq](https://console.groq.com) free tier (Llama 3.3 70B and friends) | $0.00 |
+| LLM | [Groq](https://console.groq.com) free tier (Qwen 3.8 27B, gpt-oss-120b) | $0.00 |
 | TTS | [edge-tts](https://github.com/rany2/edge-tts) neural voices, **auto-switching English ↔ Hindi per reply** | $0.00 |
 | Audio I/O | sounddevice mic + native playback | $0.00 |
 
@@ -231,12 +231,12 @@ This is the entire "webhook server" you would otherwise be deploying.
 
 ## How it stays free at scale
 
-Groq's free tier gives each **model** its own daily token pool per account. voicezero exploits that two ways:
+Groq's free tier gives each **model** its own daily pool per account. Measured in December 2026, that is 100 requests a day per model, or **about 20 short calls a day on one free account** (assuming ~8 caller turns, ~10 LLM requests per call). Check yours on the [limits page](https://console.groq.com/settings/limits). voicezero exploits that two ways:
 
-1. **Model rotation**: every LLM call walks a chain (`gpt-oss-120b`, `llama-3.3-70b`, `llama-3.1-8b`). Rate limited on one pool? The call silently lands on the next. One key gets roughly triple the headroom.
+1. **Model rotation**: every LLM call walks a chain (`qwen3.8-27b`, then `gpt-oss-120b`). Rate limited on one pool, or model retired by Groq? The call silently lands on the next. One key gets double the headroom.
 2. **Key rotation**: set `GROQ_API_KEYS=key1,key2` (one key per Groq account; keys on the same account share quota) and the chain multiplies again.
 
-The post-call summary deliberately runs on `qwen/qwen3.6-27b`: extraction is easy, and it draws from a pool the conversation never touches, so summaries keep working even when the big model's budget is spent.
+The post-call summary deliberately runs on `openai/gpt-oss-20b`: extraction is easy, and it draws from a pool the conversation never touches, so summaries keep working even when the big model's budget is spent.
 
 ## Honest limitations
 
@@ -260,7 +260,7 @@ PRs welcome. The codebase is intentionally one file so you can read all of it in
 ## FAQ
 
 **Is this actually $0.00?**
-Yes, within Groq's free-tier daily limits, which are generous for development and demos (and multiply with the rotation tricks above). LLM and cloud STT run on Groq's free tier; TTS is free (edge-tts) or local (kokoro). Fully-local STT (`STT_BACKEND=local`) is $0 compute. At commercial volume you would move the LLM to a paid tier and TTS to Azure/sarvam, and you would still pay cents per hour, not per minute.
+Yes, within Groq's free-tier daily limits: about 20 short calls a day on one free account, enough for development and demos. You use your own Groq key, so your usage only counts against your own account. Past the limit you are not billed; the agent apologizes and ends the call. LLM and cloud STT run on Groq's free tier; TTS is free (edge-tts) or local (kokoro). Fully-local STT (`STT_BACKEND=local`) is $0 compute. At commercial volume you would move the LLM to a paid tier and TTS to Azure/sarvam, and you would still pay cents per hour, not per minute.
 
 **Why not just use VAPI/Retell/Bland?**
 If you need phone numbers today with zero setup, use them, they are good products. voicezero exists because most voice agent work (prototyping, demos, learning, internal tools) does not need a phone number, and because understanding the loop makes you better at using any platform.
