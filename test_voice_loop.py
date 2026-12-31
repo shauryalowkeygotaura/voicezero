@@ -57,6 +57,13 @@ class VoiceLoopTest(unittest.TestCase):
         self.assertTrue(call.ended)
         self.assertIn("goodbye", reply.lower())
 
+    def test_tool_called_with_null_arguments(self):
+        call = self._call("", tools=["end_call"])
+        tool, = agent.chat_with_rotation()[1].choices[0].message.tool_calls
+        tool.function.arguments = "null"
+        call.turn("Nothing else.")
+        self.assertTrue(call.ended)
+
     def test_the_caller_never_gets_silence(self):
         call = self._call("")                      # thinking cut off, nothing left to say
         self.assertEqual(call.turn("How much is it?"), agent.REPEAT_LINE)

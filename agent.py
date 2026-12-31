@@ -698,6 +698,8 @@ class Call:
                     args = json.loads(t.function.arguments or "{}")
                 except json.JSONDecodeError:
                     args = {}
+                if not isinstance(args, dict):  # "null" for a tool called without arguments
+                    args = {}
                 result = self._handle_tool(t.function.name, args)
                 fired_tools.append(t.function.name)
                 self.history.append({"role": "tool", "tool_call_id": t.id, "content": json.dumps(result)})
